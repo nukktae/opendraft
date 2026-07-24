@@ -37,9 +37,10 @@ class PDFEngineFactory:
     """
 
     # Registry of all available engine classes
-    # Only Pandoc/XeLaTeX - cleanest output for academic documents
     _ENGINE_CLASSES = [
         PandocLatexEngine,
+        LibreOfficeEngine,
+        *([] if not WEASYPRINT_AVAILABLE else [WeasyPrintEngine]),
     ]
 
     @classmethod
