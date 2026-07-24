@@ -99,7 +99,7 @@ proxy (Cloudflare Worker, free tier)
 
 ### 6.2 Game API contract (normative, v1)
 
-Patches are ES-module-style sources exporting a single `apply(api)` function.
+A patch is a plain-script source that defines a single top-level `function apply(api) { … }` (no `import`/`export` statements — the AST gate rejects them). **Loading mechanism (shared verbatim by runtime and validator):** after the AST gate passes, the loader builds `new Function('api', ...shadowNames, source + '\n;return apply;')` — the shadow parameters (`window`, `document`, `fetch`, etc., §4.3) are bound to throwing stubs, so forbidden globals are lexically shadowed. `new Function` is used only by our loader on gated source; patches themselves cannot call it (statically rejected). No Blob-URL module import anywhere — one loader, two call sites.
 
 **Purity requirement:** `apply(api)` must be *pure at registration* — it may only call registration methods and read `api.world`/`api.rules`. All behavior lives in the callbacks it registers. This is what makes replay-based rollback (§6.5) and deterministic simulation possible. The Engineer prompt states this; the validator enforces it (§6.4 invariant 7).
 
@@ -147,7 +147,10 @@ partial telemetry (mid-round)                       [starts at t≈60s of the ro
         ↓  [Gemini call 1 — Designer, gemini-flash, ≤1k output tokens]
 design decision JSON: { intent, changes[], expectedEffect, patchNotes }
         ↓  [Gemini call 2 — Engineer, gemini-flash, ≤2k output tokens]
-patch source (JS against §6.2) — call fires as soon as Designer returns
+patch source (JS against §6.2) — call fires as soon as Designer returns.
+Engineer prompt inputs: §6.2 contract + decision JSON + **current entity
+registry (namespaced names) and effective rule values**, so cross-patch
+references (e.g., retuning v2's Interceptor) resolve correctly
         ↓  [static AST gate — local, <100ms]
         ↓  [Validator — Web Worker headless sim, ~3–5s wall clock (§6.4)]
 pass → staged, waiting for round end          fail → [Gemini call 3 — Repair,
@@ -171,11 +174,11 @@ hot-load via patch-runtime; bump version; show patch notes
 
 Happy path: the patch is fully validated *before the round ends* — perceived intermission latency is zero; the 8–15s desk reveal is pure theater pacing. Failure path: one repair cycle fits inside the 30s hard cap. Late-round player behavior (last 30s) that the Designer didn't see is captured in the *next* round's telemetry — an acceptable one-round lag, and fictionally coherent (developers always patch yesterday's meta).
 
-Model choice: `gemini-flash` tier for Designer/Engineer/Repair (speed over depth; the API contract is small enough that flash-class models handle it). Persona voice is part of the Designer output (`patchNotes` field) — not a separate call. The session post-mortem is one additional call after round 5, outside all budgets. Total: ≤11 calls/session worst case (5×2 + repairs + post-mortem).
+Model choice: `gemini-flash` tier for Designer/Engineer/Repair (speed over depth; the API contract is small enough that flash-class models handle it). Persona voice is part of the Designer output (`patchNotes` field) — not a separate call. **The pipeline does not fire during round 5** (there is no round 6 to patch), so a session has 4 patch cycles. Call arithmetic: 4 cycles × (Designer + Engineer + optional Repair) = 8–12 calls, plus one post-mortem after round 5 ⇒ **worst case 13 calls/session**; the §7 per-session cap is 16 for headroom.
 
 ### 6.4 Validation (the AI tests its own patch)
 
-Runs in a Web Worker with no DOM; candidate patch imported from a Blob URL inside that worker only, behind the same AST gate and scope wrapper as the live runtime.
+Runs in a Web Worker with no DOM; the candidate patch is loaded inside that worker via the same gate + `new Function` loader as the live runtime (§6.2) — provably one code path.
 
 Headless sim runs at maximum tick rate (no rendering, no vsync): a 90s round ≈ 5,400 ticks ≈ ~1s wall clock; three bots ≈ 3–5s total (measured budget, §6.3.1).
 
@@ -204,7 +207,7 @@ The pass/fail lines the player sees on the desk are these real checks, not theat
 GitHub Pages is static, so the API key cannot ship to the client. A Cloudflare Worker (free tier) proxies calls:
 
 - Key stored as a Worker secret; **paid-tier Gemini key with a hard billing cap**, valid through the announced judging end date + 2 weeks — not a "competition-period" key that dies before judges play (spec-review issue). Nightly dev e2e runs use a *separate* key so dev can never exhaust the judge quota.
-- **Session tokens, not raw per-IP limits**: the Worker issues a session token on first request; limits are per-token (≤14 Gemini calls/session, ≤40k output tokens/session) with a generous per-IP burst so several judges behind one corporate NAT are never locked out.
+- **Session tokens, not raw per-IP limits**: the Worker issues a session token on first request; limits are per-token (≤16 Gemini calls/session — worst case is 13, §6.3.1 — and ≤40k output tokens/session) with a generous per-IP burst so several judges behind one corporate NAT are never locked out.
 - Request shape allowlist (our four prompt types only), CORS pinned to the Pages origin.
 - **Proxy slow (>30s intermission cap)** → fallback deck patch, labeled `[offline patch]` (§9). **Proxy down/quota exhausted** → the whole session runs in labeled offline mode; the desk says so in-persona. Honesty is cheaper than being caught.
 - Worker source is in the repo for full transparency.
@@ -274,7 +277,7 @@ All footage is genuine screen capture of real play — the competition forbids A
 - **Validator**: fixture patches — good, crashing, unwinnable, trivial, slow, impure-apply, nondeterministic — each classified correctly.
 - **Patch pipeline**: golden-file tests with recorded Gemini responses (no network in CI); JSON-schema validation on all four prompt outputs.
 - **End-to-end**: scripted-bot session (5 rounds, live API, dev key) nightly; generated-patch failure rate tracked — this metric goes in the tech doc.
-- **Judge-path smoke test**: fresh browser profile, Pages URL, no cache → playable round 1 in <5s on a mid laptop; second visit shows the continue/new-session prompt.
+- **Judge-path smoke test**: fresh browser profile, Pages URL, no cache → playable round 1 in <5s on a mid laptop; second visit shows the continue/new-session prompt; **frame-time assertion** — while the in-round validator sims run in the Worker (§6.3.1), main-thread frame time on a low-core machine profile must stay under 16.7ms (no visible jank in the last 30s of a round).
 
 ## 13. Risks
 
