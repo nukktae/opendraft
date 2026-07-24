@@ -48,6 +48,7 @@ THESIS_OUTPUT.*
 .venv-modal/
 
 # Generated thesis output directories
+output/
 output_thesis*/
 thesis_*/
 theses_output/
